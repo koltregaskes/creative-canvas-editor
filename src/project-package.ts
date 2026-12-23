@@ -249,8 +249,43 @@ export function createDeliverable(overrides?: Partial<WorkflowDeliverable>): Wor
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isWorkflowNodeTemplate(value: unknown): value is WorkflowNodeTemplate {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(templateDefinitions, value)
+}
+
+// Anything shown on screen must be a string: an object there crashes the app,
+// and because the import is saved, it would crash again on every reload.
+function textOr(value: unknown, fallback: string): string {
+  if (typeof value === 'string') return value
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : fallback
+}
+
+function withTextFields<T extends object>(fallback: T, source: Record<string, unknown>): T {
+  const merged: Record<string, unknown> = { ...fallback, ...source }
+  for (const [key, value] of Object.entries(fallback)) {
+    if (typeof value === 'string') merged[key] = textOr(source[key], value)
+  }
+  return merged as T
+}
+
+function textList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+const nodeStatuses: WorkflowNodeStatus[] = ['draft', 'active', 'ready', 'blocked']
+const nodeLanes: WorkflowLane[] = ['image', 'video', 'audio', 'review', 'publish']
+
 export function parseProjectPackage(raw: string): WorkflowPackage {
-  const parsed = JSON.parse(raw) as Partial<WorkflowPackage>
+  const parsedRaw = JSON.parse(raw) as unknown
+  if (!isRecord(parsedRaw)) {
+    throw new Error('Expected a JSON object for a creative-canvas-workflow package.')
+  }
+
+  const parsed = parsedRaw as Partial<WorkflowPackage>
   if (
     parsed.formatVersion !== 'creative-project-package-v1' ||
     parsed.projectType !== 'creative-canvas-workflow'
@@ -258,47 +293,90 @@ export function parseProjectPackage(raw: string): WorkflowPackage {
     throw new Error('Expected a creative-canvas-workflow creative-project-package-v1 file.')
   }
 
-  return createWorkflowProject(parsed.title ?? 'Imported Workflow', {
-    ...parsed,
+  const inputs: Record<string, unknown> = isRecord(parsed.inputs) ? parsed.inputs : {}
+
+  const scenes: WorkflowNode[] = Array.isArray(parsed.scenes)
+    ? parsed.scenes.map((rawNode, index) => {
+        if (!isRecord(rawNode)) {
+          throw new Error(`Scene at index ${index} must be an object.`)
+        }
+        const rawTemplate = rawNode.template
+        if (rawTemplate !== undefined && !isWorkflowNodeTemplate(rawTemplate)) {
+          throw new Error(`Scene at index ${index} has unknown template "${String(rawTemplate)}".`)
+        }
+        const fallback = createWorkflowNode(rawTemplate ?? 'review-select', index)
+        const node = withTextFields(fallback, rawNode)
+        return {
+          ...node,
+          template: fallback.template,
+          status: nodeStatuses.includes(node.status) ? node.status : fallback.status,
+          lane: nodeLanes.includes(node.lane) ? node.lane : fallback.lane,
+          x: Number.isFinite(node.x) ? node.x : fallback.x,
+          y: Number.isFinite(node.y) ? node.y : fallback.y,
+          notes: textOr(rawNode.notes, ''),
+          tags: textList(rawNode.tags),
+          outputs: textList(rawNode.outputs),
+        }
+      })
+    : []
+
+  const assets: WorkflowAssetRequirement[] = Array.isArray(parsed.assets)
+    ? parsed.assets.map((rawAsset, index) => {
+        if (!isRecord(rawAsset)) {
+          throw new Error(`Asset at index ${index} must be an object.`)
+        }
+        return withTextFields(createAssetRequirement(), rawAsset)
+      })
+    : []
+
+  const outputs: WorkflowDeliverable[] = Array.isArray(parsed.outputs)
+    ? parsed.outputs.map((rawOutput, index) => {
+        if (!isRecord(rawOutput)) {
+          throw new Error(`Deliverable at index ${index} must be an object.`)
+        }
+        return withTextFields(createDeliverable(), rawOutput)
+      })
+    : []
+
+  const connections: WorkflowConnection[] = Array.isArray(parsed.connections)
+    ? parsed.connections.map((rawConnection, index) => {
+        if (
+          !isRecord(rawConnection) ||
+          typeof rawConnection.id !== 'string' ||
+          !rawConnection.id.trim() ||
+          typeof rawConnection.from !== 'string' ||
+          !rawConnection.from.trim() ||
+          typeof rawConnection.to !== 'string' ||
+          !rawConnection.to.trim()
+        ) {
+          throw new Error(`Connection at index ${index} must include string id, from, and to fields.`)
+        }
+        return rawConnection as WorkflowConnection
+      })
+    : []
+
+  const title = textOr(parsed.title, 'Imported Workflow')
+  const defaults = createWorkflowProject(title)
+
+  return createWorkflowProject(title, {
+    ...withTextFields(defaults, parsedRaw),
+    // Set after the spread so a malformed imported title cannot overwrite it.
+    title,
+    slug: textOr(parsed.slug, defaults.slug),
     inputs: {
-      brief: parsed.inputs?.brief ?? '',
-      channels: Array.isArray(parsed.inputs?.channels) ? parsed.inputs.channels : [],
-      sourceTools: Array.isArray(parsed.inputs?.sourceTools) ? parsed.inputs.sourceTools : [],
-      qualityBar: parsed.inputs?.qualityBar ?? '',
-      automationNotes: Array.isArray(parsed.inputs?.automationNotes)
-        ? parsed.inputs.automationNotes
-        : [],
+      brief: textOr(inputs.brief, ''),
+      channels: textList(inputs.channels),
+      sourceTools: textList(inputs.sourceTools),
+      qualityBar: textOr(inputs.qualityBar, ''),
+      automationNotes: textList(inputs.automationNotes),
     },
-    scenes: Array.isArray(parsed.scenes)
-      ? parsed.scenes.map((node, index) => {
-          const fallback = createWorkflowNode(node.template ?? 'review-select', index)
-          return {
-            ...fallback,
-            ...node,
-            status: node.status ?? fallback.status,
-            lane: node.lane ?? fallback.lane,
-            notes: node.notes ?? '',
-            tags: Array.isArray(node.tags) ? node.tags : [],
-            outputs: Array.isArray(node.outputs) ? node.outputs : [],
-          }
-        })
-      : [],
-    assets: Array.isArray(parsed.assets)
-      ? parsed.assets.map((asset) => ({
-          ...createAssetRequirement(),
-          ...asset,
-        }))
-      : [],
+    scenes,
+    assets,
     prompts: Array.isArray(parsed.prompts) ? parsed.prompts : [],
-    outputs: Array.isArray(parsed.outputs)
-      ? parsed.outputs.map((output) => ({
-          ...createDeliverable(),
-          ...output,
-        }))
-      : [],
-    metrics: parsed.metrics ?? {},
-    notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-    connections: Array.isArray(parsed.connections) ? parsed.connections : [],
+    outputs,
+    metrics: isRecord(parsed.metrics) ? parsed.metrics : {},
+    notes: textList(parsed.notes),
+    connections,
   })
 }
 

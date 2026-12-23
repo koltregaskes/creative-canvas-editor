@@ -136,6 +136,14 @@ button.tiny {
   font-size: 0.94rem;
 }
 
+.helper-text.helper-text--success {
+  color: #7ee2b8;
+}
+
+.helper-text.helper-text--error {
+  color: #ff9c9c;
+}
+
 .lane-strip {
   display: flex;
   flex-wrap: wrap;

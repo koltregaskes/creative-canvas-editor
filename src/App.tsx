@@ -78,13 +78,15 @@ function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialProject.scenes[0]?.id ?? null)
   const [dragState, setDragState] = useState<DragState>(null)
   const [importMessage, setImportMessage] = useState('Ready')
+  const [importTone, setImportTone] = useState<'info' | 'success' | 'error'>('info')
   const [linkTargetId, setLinkTargetId] = useState('')
   const canvasRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const persist = (nextProject: WorkflowPackage) => {
-    setProject(nextProject)
+    // Save first: if storage is full this throws and the current workflow stays on screen.
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextProject, null, 2))
+    setProject(nextProject)
   }
 
   const updateProject = (updater: (current: WorkflowPackage) => WorkflowPackage) => {
@@ -295,6 +297,7 @@ function App() {
   const handleExportHandoff = () => {
     const artifact = planExecutionHandoff(project, new Date().toISOString())
     downloadExecutionHandoff(artifact)
+    setImportTone(artifact.ready ? 'success' : 'info')
     setImportMessage(
       artifact.ready
         ? `Exported handoff for ${artifact.steps.length} step${artifact.steps.length === 1 ? '' : 's'}`
@@ -305,8 +308,10 @@ function App() {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(JSON.stringify(project, null, 2))
+      setImportTone('success')
       setImportMessage('Copied workflow JSON')
     } catch (error) {
+      setImportTone('error')
       setImportMessage(
         error instanceof Error ? error.message : 'Copy failed. Check browser clipboard permissions.',
       )
@@ -324,11 +329,12 @@ function App() {
       const nextProject = parseProjectPackage(text)
       persist(nextProject)
       setSelectedNodeId(nextProject.scenes[0]?.id ?? null)
+      setImportTone('success')
       setImportMessage(`Imported ${file.name}`)
     } catch (error) {
-      setImportMessage(
-        error instanceof Error ? error.message : 'Import failed. Check the workflow JSON.',
-      )
+      const detail = error instanceof Error ? error.message : 'Import failed. Check the workflow JSON.'
+      setImportTone('error')
+      setImportMessage(`${detail} No changes were applied to your current workflow.`)
     } finally {
       event.target.value = ''
     }
@@ -487,13 +493,19 @@ function App() {
               onClick={() => {
                 persist(sampleWorkflowProject)
                 setSelectedNodeId(sampleWorkflowProject.scenes[0]?.id ?? null)
+                setImportTone('success')
                 setImportMessage('Sample workflow loaded')
               }}
             >
               Load Sample
             </button>
           </div>
-          <p className="helper-text">{importMessage}</p>
+          <p
+            className={`helper-text helper-text--${importTone}`}
+            role={importTone === 'error' ? 'alert' : 'status'}
+          >
+            {importMessage}
+          </p>
           <div className="lane-strip">
             {metrics.laneCounts.map((lane) => (
               <div key={lane.lane} className="lane-chip">
