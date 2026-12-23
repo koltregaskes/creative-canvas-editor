@@ -84,8 +84,9 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const persist = (nextProject: WorkflowPackage) => {
-    setProject(nextProject)
+    // Save first: if storage is full this throws and the current workflow stays on screen.
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextProject, null, 2))
+    setProject(nextProject)
   }
 
   const updateProject = (updater: (current: WorkflowPackage) => WorkflowPackage) => {

@@ -136,11 +136,11 @@ button.tiny {
   font-size: 0.94rem;
 }
 
-.helper-text--success {
+.helper-text.helper-text--success {
   color: #7ee2b8;
 }
 
-.helper-text--error {
+.helper-text.helper-text--error {
   color: #ff9c9c;
 }
 
