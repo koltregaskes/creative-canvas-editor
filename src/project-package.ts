@@ -249,8 +249,21 @@ export function createDeliverable(overrides?: Partial<WorkflowDeliverable>): Wor
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isWorkflowNodeTemplate(value: unknown): value is WorkflowNodeTemplate {
+  return typeof value === 'string' && value in templateDefinitions
+}
+
 export function parseProjectPackage(raw: string): WorkflowPackage {
-  const parsed = JSON.parse(raw) as Partial<WorkflowPackage>
+  const parsedRaw = JSON.parse(raw) as unknown
+  if (!isRecord(parsedRaw)) {
+    throw new Error('Expected a JSON object for a creative-canvas-workflow package.')
+  }
+
+  const parsed = parsedRaw as Partial<WorkflowPackage>
   if (
     parsed.formatVersion !== 'creative-project-package-v1' ||
     parsed.projectType !== 'creative-canvas-workflow'
@@ -258,47 +271,89 @@ export function parseProjectPackage(raw: string): WorkflowPackage {
     throw new Error('Expected a creative-canvas-workflow creative-project-package-v1 file.')
   }
 
-  return createWorkflowProject(parsed.title ?? 'Imported Workflow', {
+  const inputs = isRecord(parsed.inputs) ? parsed.inputs : {}
+
+  const scenes: WorkflowNode[] = Array.isArray(parsed.scenes)
+    ? parsed.scenes.map((rawNode, index) => {
+        if (!isRecord(rawNode)) {
+          throw new Error(`Scene at index ${index} must be an object.`)
+        }
+        const rawTemplate = rawNode.template
+        if (rawTemplate !== undefined && !isWorkflowNodeTemplate(rawTemplate)) {
+          throw new Error(`Scene at index ${index} has unknown template "${String(rawTemplate)}".`)
+        }
+        const node = rawNode as Partial<WorkflowNode>
+        const fallback = createWorkflowNode(rawTemplate ?? 'review-select', index)
+        return {
+          ...fallback,
+          ...node,
+          template: rawTemplate ?? fallback.template,
+          status: node.status ?? fallback.status,
+          lane: node.lane ?? fallback.lane,
+          notes: typeof node.notes === 'string' ? node.notes : '',
+          tags: Array.isArray(node.tags) ? node.tags : [],
+          outputs: Array.isArray(node.outputs) ? node.outputs : [],
+        }
+      })
+    : []
+
+  const assets: WorkflowAssetRequirement[] = Array.isArray(parsed.assets)
+    ? parsed.assets.map((rawAsset, index) => {
+        if (!isRecord(rawAsset)) {
+          throw new Error(`Asset at index ${index} must be an object.`)
+        }
+        return {
+          ...createAssetRequirement(),
+          ...(rawAsset as Partial<WorkflowAssetRequirement>),
+        }
+      })
+    : []
+
+  const outputs: WorkflowDeliverable[] = Array.isArray(parsed.outputs)
+    ? parsed.outputs.map((rawOutput, index) => {
+        if (!isRecord(rawOutput)) {
+          throw new Error(`Deliverable at index ${index} must be an object.`)
+        }
+        return {
+          ...createDeliverable(),
+          ...(rawOutput as Partial<WorkflowDeliverable>),
+        }
+      })
+    : []
+
+  const connections: WorkflowConnection[] = Array.isArray(parsed.connections)
+    ? parsed.connections.map((rawConnection, index) => {
+        if (
+          !isRecord(rawConnection) ||
+          typeof rawConnection.id !== 'string' ||
+          !rawConnection.id.trim() ||
+          typeof rawConnection.from !== 'string' ||
+          !rawConnection.from.trim() ||
+          typeof rawConnection.to !== 'string' ||
+          !rawConnection.to.trim()
+        ) {
+          throw new Error(`Connection at index ${index} must include string id, from, and to fields.`)
+        }
+        return rawConnection as WorkflowConnection
+      })
+    : []
+
+  return createWorkflowProject(typeof parsed.title === 'string' ? parsed.title : 'Imported Workflow', {
     ...parsed,
     inputs: {
-      brief: parsed.inputs?.brief ?? '',
-      channels: Array.isArray(parsed.inputs?.channels) ? parsed.inputs.channels : [],
-      sourceTools: Array.isArray(parsed.inputs?.sourceTools) ? parsed.inputs.sourceTools : [],
-      qualityBar: parsed.inputs?.qualityBar ?? '',
-      automationNotes: Array.isArray(parsed.inputs?.automationNotes)
-        ? parsed.inputs.automationNotes
-        : [],
+      brief: typeof inputs.brief === 'string' ? inputs.brief : '',
+      channels: Array.isArray(inputs.channels) ? inputs.channels : [],
+      sourceTools: Array.isArray(inputs.sourceTools) ? inputs.sourceTools : [],
+      qualityBar: typeof inputs.qualityBar === 'string' ? inputs.qualityBar : '',
+      automationNotes: Array.isArray(inputs.automationNotes) ? inputs.automationNotes : [],
     },
-    scenes: Array.isArray(parsed.scenes)
-      ? parsed.scenes.map((node, index) => {
-          const fallback = createWorkflowNode(node.template ?? 'review-select', index)
-          return {
-            ...fallback,
-            ...node,
-            status: node.status ?? fallback.status,
-            lane: node.lane ?? fallback.lane,
-            notes: node.notes ?? '',
-            tags: Array.isArray(node.tags) ? node.tags : [],
-            outputs: Array.isArray(node.outputs) ? node.outputs : [],
-          }
-        })
-      : [],
-    assets: Array.isArray(parsed.assets)
-      ? parsed.assets.map((asset) => ({
-          ...createAssetRequirement(),
-          ...asset,
-        }))
-      : [],
+    scenes,
+    assets,
     prompts: Array.isArray(parsed.prompts) ? parsed.prompts : [],
-    outputs: Array.isArray(parsed.outputs)
-      ? parsed.outputs.map((output) => ({
-          ...createDeliverable(),
-          ...output,
-        }))
-      : [],
-    metrics: parsed.metrics ?? {},
+    outputs,
+    metrics: isRecord(parsed.metrics) ? parsed.metrics : {},
     notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-    connections: Array.isArray(parsed.connections) ? parsed.connections : [],
+    connections,
   })
 }
 
